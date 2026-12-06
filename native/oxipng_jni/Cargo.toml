@@ -1,0 +1,21 @@
+[package]
+name = "oxipng_jni"
+version = "1.0.0"
+edition = "2021"
+description = "JNI native bridge exposing OxiPNG lossless PNG optimization for ShrinkLab Android"
+license = "MIT"
+
+[lib]
+name = "oxipng_jni"
+crate-type = ["cdylib"]
+
+[dependencies]
+jni = { version = "0.21.1", default-features = false }
+oxipng = { version = "=10.2.1", default-features = false, features = ["parallel", "zopfli"] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

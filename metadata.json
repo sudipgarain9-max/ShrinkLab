@@ -1,0 +1,6 @@
+{
+  "name": "ShrinkLab",
+  "description": "Open-source Material 3 Android image compressor with single and batch compression, before/after comparison, and EXIF metadata editor.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,40 @@
+name: Bug Report
+description: Report a crash, compression defect, or UI issue in ShrinkLab
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please do **not** report security vulnerabilities here. See `SECURITY.md` for private reporting instructions.
+        Also avoid attaching private photos containing GPS or sensitive personal metadata.
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the bug clearly and concisely.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Select a JPEG/PNG/WebP image...
+        2. Choose compression mode...
+        3. Tap Compress...
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Device, Android version, and ShrinkLab version
+      placeholder: "e.g. Pixel 8, Android 15 (arm64-v8a), ShrinkLab 1.2"
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logcat output (redacted)
+      description: Paste any relevant stack trace with personal file paths removed.
+      render: text

@@ -1,0 +1,97 @@
+name: Android CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+permissions:
+  contents: read
+
+concurrency:
+    group: ${{ github.workflow }}-${{ github.ref }}
+    cancel-in-progress: true
+
+jobs:
+  repo-hygiene:
+    name: Repository & Native Binary Hygiene
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check for forbidden committed artifacts or secrets
+        run: |
+          set -euo pipefail
+          FORBIDDEN=$(git ls-files | grep -E '(\.apk$|\.aab$|\.jks$|\.keystore$|\.keystore\.base64$|\.p12$|\.pem$|^\.env($|\.(?!example$))|google-services\.json$|^public/assets/aistudio/)' -P || true)
+          if [ -n "$FORBIDDEN" ]; then
+            echo "ERROR: Forbidden artifacts or secret files are tracked in Git:"
+            echo "$FORBIDDEN"
+            exit 1
+          fi
+          echo "No forbidden artifacts or secret files tracked."
+
+      - name: Verify prebuilt native libraries and 16 KB ELF alignment
+        run: |
+          set -euo pipefail
+          command -v readelf >/dev/null 2>&1 || { echo "ERROR: readelf not installed"; exit 1; }
+          for ABI in arm64-v8a armeabi-v7a x86_64; do
+            for LIB in libshrinklab_codecs.so liboxipng_jni.so; do
+              PATH_SO="app/src/main/jniLibs/${ABI}/${LIB}"
+              if [ ! -f "$PATH_SO" ]; then
+                echo "ERROR: Missing native library: $PATH_SO"
+                exit 1
+              fi
+              echo "Checking 16 KB ELF LOAD alignment for $PATH_SO"
+              readelf -l "$PATH_SO" | grep "LOAD" | awk '{
+                align = $NF;
+                if (align != "0x4000" && align != "0x10000") {
+                  print "ERROR: Segment not >= 16 KB aligned: " $0;
+                  exit 1;
+                }
+              } END {
+                if (NR == 0) {
+                  print "ERROR: No LOAD segments found";
+                  exit 1;
+                }
+              }'
+            done
+          done
+          echo "All native libraries verified for 16 KB ELF alignment."
+
+  build-lint-test:
+    name: Build, Lint & Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
+
+      - name: Assemble Debug APK & compile AndroidTest sources
+        run: ./gradlew :app:assembleDebug :app:compileDebugAndroidTestKotlin --no-daemon
+
+      - name: Run JVM & Robolectric Unit Tests
+        run: ./gradlew :app:testDebugUnitTest --no-daemon
+
+      - name: Run Android Lint
+        run: ./gradlew :app:lintDebug --no-daemon
+
+      - name: Upload Lint Report on Failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-lint-report
+          path: app/build/reports/lint-results-debug.html
+          retention-days: 7

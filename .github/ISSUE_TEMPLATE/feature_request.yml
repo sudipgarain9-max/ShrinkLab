@@ -1,0 +1,19 @@
+name: Feature Request
+description: Suggest a new compression feature or UX improvement for ShrinkLab
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: What problem does this solve or what capability would you like to add?
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Proposed behavior
+      description: Describe how the feature should work while staying 100% offline and privacy-preserving.
+    validations:
+      required: false
