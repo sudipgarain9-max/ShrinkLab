@@ -1,0 +1,288 @@
+name: Release APK
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version tag (e.g. v1.2.0)'
+        required: true
+        type: string
+
+# Default to no permissions at workflow level; grant minimum needed per job.
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  NDK_VERSION: "27.3.13750724"
+  CMAKE_VERSION: "3.31.6"
+  ANDROID_PLATFORM_PKG: "platforms;android-36.1"
+  ANDROID_BUILD_TOOLS_PKG: "build-tools;36.0.0"
+
+jobs:
+  build-release:
+    name: Build Signed Release APK
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      artifact_name: ${{ steps.meta.outputs.artifact_name }}
+      apk_filename: ${{ steps.meta.outputs.apk_filename }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve and validate release version
+        id: meta
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          REF_NAME: ${{ github.ref_name }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            VERSION="$INPUT_VERSION"
+          else
+            VERSION="$REF_NAME"
+          fi
+          if ! printf '%s' "$VERSION" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$'; then
+            echo "ERROR: Invalid release version '${VERSION}'. Expected semantic tag like v1.2.0."
+            exit 1
+          fi
+          APK_FILENAME="ShrinkLab-${VERSION}-release-universal.apk"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "apk_filename=${APK_FILENAME}" >> "$GITHUB_OUTPUT"
+          echo "artifact_name=ShrinkLab-release-apk-${VERSION}" >> "$GITHUB_OUTPUT"
+
+      # app/build.gradle.kts requires signingConfig = release (keyAlias = "upload").
+      # Never generate fake release credentials; fail clearly if secrets are not configured.
+      - name: Verify required release signing secrets are configured
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          MISSING=""
+          [ -z "${RELEASE_KEYSTORE_BASE64}" ] && MISSING="${MISSING} RELEASE_KEYSTORE_BASE64"
+          [ -z "${RELEASE_STORE_PASSWORD}" ] && MISSING="${MISSING} RELEASE_STORE_PASSWORD"
+          [ -z "${RELEASE_KEY_PASSWORD}" ] && MISSING="${MISSING} RELEASE_KEY_PASSWORD"
+          if [ -n "$MISSING" ]; then
+            echo "ERROR: Missing required GitHub Actions repository secrets:${MISSING}"
+            echo "Configure these secrets under Settings -> Secrets and variables -> Actions:"
+            echo "  - RELEASE_KEYSTORE_BASE64 : Base64-encoded JKS/PKCS12 keystore containing key alias 'upload'"
+            echo "  - RELEASE_STORE_PASSWORD  : Keystore password"
+            echo "  - RELEASE_KEY_PASSWORD    : Private key password for alias 'upload'"
+            exit 1
+          fi
+          echo "All required release signing secrets are configured."
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install required Android SDK, NDK, and CMake components
+        run: |
+          set -euo pipefail
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager --install \
+            "${ANDROID_PLATFORM_PKG}" \
+            "${ANDROID_BUILD_TOOLS_PKG}" \
+            "ndk;${NDK_VERSION}" \
+            "cmake;${CMAKE_VERSION}"
+
+      - name: Install NASM for x86_64 MozJPEG SIMD acceleration
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nasm
+
+      - name: Install Rust Android cross-compilation targets for OxiPNG
+        run: |
+          set -euo pipefail
+          rustup target add \
+            aarch64-linux-android \
+            armv7-linux-androideabi \
+            x86_64-linux-android
+
+      - name: Cache Cargo dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            native/oxipng_jni/target/
+          key: ${{ runner.os }}-cargo-oxipng-${{ hashFiles('native/oxipng_jni/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-oxipng-
+
+      - name: Build native MozJPEG + libwebp JNI library (arm64-v8a, armeabi-v7a, x86_64)
+        env:
+          ANDROID_SDK_ROOT: ${{ env.ANDROID_HOME }}
+        run: bash scripts/build_codecs.sh
+
+      - name: Build native OxiPNG Rust JNI library (arm64-v8a, armeabi-v7a, x86_64)
+        env:
+          ANDROID_SDK_ROOT: ${{ env.ANDROID_HOME }}
+        run: bash scripts/build_oxipng.sh
+
+      - name: Verify 16 KB ELF LOAD alignment on all built native libraries
+        run: |
+          set -euo pipefail
+          command -v readelf >/dev/null 2>&1 || { echo "ERROR: readelf not installed"; exit 1; }
+          for ABI in arm64-v8a armeabi-v7a x86_64; do
+            for LIB in libshrinklab_codecs.so liboxipng_jni.so; do
+              PATH_SO="app/src/main/jniLibs/${ABI}/${LIB}"
+              [ -f "$PATH_SO" ] || { echo "ERROR: Missing native library: $PATH_SO"; exit 1; }
+              readelf -l "$PATH_SO" | grep "LOAD" | awk '{
+                align = $NF;
+                if (align != "0x4000" && align != "0x10000") {
+                  print "ERROR: Segment not >= 16 KB aligned: " $0;
+                  exit 1;
+                }
+              } END {
+                if (NR == 0) {
+                  print "ERROR: No LOAD segments found";
+                  exit 1;
+                }
+              }'
+            done
+          done
+
+      - name: Set up Gradle with dependency caching
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
+
+      - name: Run unit tests and Android Lint before release assembly
+        run: ./gradlew :app:testDebugUnitTest :app:lintDebug --no-daemon
+
+      # Decode keystore outside the repository workspace so it can never be staged or uploaded.
+      - name: Decode release keystore into runner temporary directory
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          printf '%s' "$RELEASE_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > "${RUNNER_TEMP}/release-upload.jks"
+
+      - name: Assemble signed Release APK
+        env:
+          KEYSTORE_PATH: ${{ runner.temp }}/release-upload.jks
+          STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: ./gradlew :app:assembleRelease --no-daemon
+
+      - name: Clean up decoded release keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/release-upload.jks"
+
+      - name: Verify Release APK, native libraries, and SHA-256 checksum
+        env:
+          APK_NAME: ${{ steps.meta.outputs.apk_filename }}
+        run: |
+          set -euo pipefail
+          APK_PATH="app/build/outputs/apk/release/app-release.apk"
+          if [ ! -s "$APK_PATH" ]; then
+            echo "ERROR: Expected Release APK not found or empty at ${APK_PATH}"
+            exit 1
+          fi
+          python3 - "$APK_PATH" <<'PY'
+          import sys, zipfile
+          apk_path = sys.argv[1]
+          expected = [
+              f"lib/{abi}/{lib}"
+              for abi in ("arm64-v8a", "armeabi-v7a", "x86_64")
+              for lib in ("libshrinklab_codecs.so", "liboxipng_jni.so")
+          ]
+          with zipfile.ZipFile(apk_path) as z:
+              infos = {i.filename: i for i in z.infolist()}
+              for entry in expected:
+                  if entry not in infos:
+                      sys.exit(f"ERROR: Missing native library inside Release APK: {entry}")
+                  if infos[entry].file_size <= 0:
+                      sys.exit(f"ERROR: Empty native library inside Release APK: {entry}")
+                  if infos[entry].compress_type != zipfile.ZIP_STORED:
+                      sys.exit(f"ERROR: Native library {entry} is compressed; uncompressed storage is required for 16 KB ELF alignment")
+          print(f"Verified signed universal Release APK ({apk_path}).")
+          PY
+          OUT_DIR="${RUNNER_TEMP}/release-dist"
+          mkdir -p "$OUT_DIR"
+          cp "$APK_PATH" "${OUT_DIR}/${APK_NAME}"
+          (cd "$OUT_DIR" && sha256sum "${APK_NAME}" > "${APK_NAME}.sha256")
+          ls -lh "$OUT_DIR"
+
+      - name: Upload Release APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.meta.outputs.artifact_name }}
+          path: |
+            ${{ runner.temp }}/release-dist/${{ steps.meta.outputs.apk_filename }}
+            ${{ runner.temp }}/release-dist/${{ steps.meta.outputs.apk_filename }}.sha256
+          retention-days: 14
+          if-no-files-found: error
+
+  publish-release:
+    name: Create GitHub Release
+    needs: build-release
+    runs-on: ubuntu-latest
+    # Minimum required permission to create a GitHub Release and upload release assets.
+    permissions:
+      contents: write
+    steps:
+      - name: Download verified Release APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.build-release.outputs.artifact_name }}
+          path: ${{ runner.temp }}/release-assets
+
+      - name: Create or update GitHub Release with APK attachment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TARGET_SHA: ${{ github.sha }}
+          VERSION: ${{ needs.build-release.outputs.version }}
+          APK_NAME: ${{ needs.build-release.outputs.apk_filename }}
+        run: |
+          set -euo pipefail
+          ASSET_DIR="${RUNNER_TEMP}/release-assets"
+          APK_FILE="${ASSET_DIR}/${APK_NAME}"
+          SHA_FILE="${ASSET_DIR}/${APK_NAME}.sha256"
+          if [ ! -s "$APK_FILE" ]; then
+            echo "ERROR: Release APK missing from downloaded artifact: $APK_FILE"
+            exit 1
+          fi
+          SHA_VALUE="$(awk '{print $1}' "$SHA_FILE")"
+          NOTES_FILE="${RUNNER_TEMP}/release-notes.md"
+          cat > "$NOTES_FILE" <<EOF
+          ## ShrinkLab ${VERSION}
+
+          - **Build type**: Signed universal Release APK (R8 minified & resource shrunk)
+          - **Supported ABIs**: \`arm64-v8a\`, \`armeabi-v7a\`, \`x86_64\` (16 KB ELF page-aligned)
+          - **Minimum Android**: Android 7.0 (API 24) • **Target SDK**: Android 16 (API 36)
+          - **SHA-256**: \`${SHA_VALUE}\`
+          EOF
+
+          if gh release view "$VERSION" --repo "$GH_REPO" >/dev/null 2>&1; then
+            gh release upload "$VERSION" "$APK_FILE" "$SHA_FILE" --repo "$GH_REPO" --clobber
+          else
+            gh release create "$VERSION" "$APK_FILE" "$SHA_FILE" \
+              --repo "$GH_REPO" \
+              --target "$TARGET_SHA" \
+              --title "ShrinkLab ${VERSION}" \
+              --notes-file "$NOTES_FILE"
+          fi

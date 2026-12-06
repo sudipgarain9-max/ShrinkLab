@@ -63,6 +63,14 @@ Prebuilt native shared libraries are included in `app/src/main/jniLibs/`, so you
 
 > **Note:** For release builds (`:app:assembleRelease`, with R8 minification and resource shrinking enabled), provide your release signing credentials via environment variables (`KEYSTORE_PATH`, `STORE_PASSWORD`, `KEY_PASSWORD`). Never commit `.jks` / `.keystore` files or `.env` secrets to Git.
 
+### GitHub Actions CI & Tagged Releases
+
+- **CI Debug APK (`.github/workflows/android-ci.yml`)**: Runs automatically on pushes/PRs to `main` and manually via **Actions → Android CI → Run workflow**. Rebuilds all native codecs (`arm64-v8a`, `armeabi-v7a`, `x86_64`), verifies 16 KB ELF alignment, runs `:app:assembleDebug`, `:app:testDebugUnitTest`, and `:app:lintDebug`, and uploads the universal Debug APK (`ShrinkLab-debug-apk-run<run>-<sha>`) for 14 days. Requires no repository secrets.
+- **Tagged Release APK (`.github/workflows/release.yml`)**: Runs when pushing a version tag (`v*.*.*`) or manually via **Actions → Release APK → Run workflow**. Because `app/build.gradle.kts` requires a release keystore with key alias `upload`, configure these repository secrets under **Settings → Secrets and variables → Actions** before creating a release:
+  - `RELEASE_KEYSTORE_BASE64`: Base64-encoded JKS/PKCS12 keystore containing key alias `upload` (e.g. `base64 -w 0 my-upload-key.jks`)
+  - `RELEASE_STORE_PASSWORD`: Keystore password
+  - `RELEASE_KEY_PASSWORD`: Key password for alias `upload`
+
 ### Rebuilding Native Codecs
 
 See [`NATIVE_BUILD.md`](NATIVE_BUILD.md) for complete instructions to reproducibly rebuild `libshrinklab_codecs.so` (`scripts/build_codecs.sh`) and `liboxipng_jni.so` (`scripts/build_oxipng.sh`) from pinned upstream sources.

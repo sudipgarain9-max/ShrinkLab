@@ -5,34 +5,114 @@ on:
     branches: [ main ]
   pull_request:
     branches: [ main ]
+  workflow_dispatch:
 
+# Least-privilege default: read-only access to repository contents.
+# Pull requests never require repository secrets.
 permissions:
   contents: read
 
 concurrency:
-    group: ${{ github.workflow }}-${{ github.ref }}
-    cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NDK_VERSION: "27.3.13750724"
+  CMAKE_VERSION: "3.31.6"
+  ANDROID_PLATFORM_PKG: "platforms;android-36.1"
+  ANDROID_BUILD_TOOLS_PKG: "build-tools;36.0.0"
 
 jobs:
   repo-hygiene:
-    name: Repository & Native Binary Hygiene
+    name: Repository Hygiene Check
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Check for forbidden committed artifacts or secrets
+      - name: Reject committed secrets, keystores, or build artifacts
         run: |
           set -euo pipefail
-          FORBIDDEN=$(git ls-files | grep -E '(\.apk$|\.aab$|\.jks$|\.keystore$|\.keystore\.base64$|\.p12$|\.pem$|^\.env($|\.(?!example$))|google-services\.json$|^public/assets/aistudio/)' -P || true)
+          FORBIDDEN=$(git ls-files | grep -P '(\.apk$|\.aab$|\.jks$|\.keystore$|\.keystore\.base64$|\.p12$|\.pem$|^\.env($|\.(?!example$))|google-services\.json$|^public/assets/aistudio/)' || true)
           if [ -n "$FORBIDDEN" ]; then
             echo "ERROR: Forbidden artifacts or secret files are tracked in Git:"
             echo "$FORBIDDEN"
             exit 1
           fi
-          echo "No forbidden artifacts or secret files tracked."
+          echo "Repository hygiene check passed."
 
-      - name: Verify prebuilt native libraries and 16 KB ELF alignment
+  build-and-test:
+    name: Native Build, Debug APK, Unit Tests & Lint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve build metadata
+        id: meta
+        run: |
+          set -euo pipefail
+          SHORT_SHA="$(git rev-parse --short=7 HEAD)"
+          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install required Android SDK, NDK, and CMake components
+        run: |
+          set -euo pipefail
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager --install \
+            "${ANDROID_PLATFORM_PKG}" \
+            "${ANDROID_BUILD_TOOLS_PKG}" \
+            "ndk;${NDK_VERSION}" \
+            "cmake;${CMAKE_VERSION}"
+
+      - name: Install NASM for x86_64 MozJPEG SIMD acceleration
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nasm
+
+      - name: Install Rust Android cross-compilation targets for OxiPNG
+        run: |
+          set -euo pipefail
+          rustup target add \
+            aarch64-linux-android \
+            armv7-linux-androideabi \
+            x86_64-linux-android
+
+      # Cache Rust crates and compiled target artifacts (never caches APKs)
+      - name: Cache Cargo dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            native/oxipng_jni/target/
+          key: ${{ runner.os }}-cargo-oxipng-${{ hashFiles('native/oxipng_jni/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-oxipng-
+
+      - name: Build native MozJPEG + libwebp JNI library (arm64-v8a, armeabi-v7a, x86_64)
+        env:
+          ANDROID_SDK_ROOT: ${{ env.ANDROID_HOME }}
+        run: bash scripts/build_codecs.sh
+
+      - name: Build native OxiPNG Rust JNI library (arm64-v8a, armeabi-v7a, x86_64)
+        env:
+          ANDROID_SDK_ROOT: ${{ env.ANDROID_HOME }}
+        run: bash scripts/build_oxipng.sh
+
+      - name: Verify 16 KB ELF LOAD alignment on all built native libraries
         run: |
           set -euo pipefail
           command -v readelf >/dev/null 2>&1 || { echo "ERROR: readelf not installed"; exit 1; }
@@ -43,7 +123,6 @@ jobs:
                 echo "ERROR: Missing native library: $PATH_SO"
                 exit 1
               fi
-              echo "Checking 16 KB ELF LOAD alignment for $PATH_SO"
               readelf -l "$PATH_SO" | grep "LOAD" | awk '{
                 align = $NF;
                 if (align != "0x4000" && align != "0x10000") {
@@ -58,40 +137,92 @@ jobs:
               }'
             done
           done
-          echo "All native libraries verified for 16 KB ELF alignment."
+          echo "All 6 native libraries verified for 16 KB ELF alignment."
 
-  build-lint-test:
-    name: Build, Lint & Unit Tests
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      # app/build.gradle.kts binds debug signing to ${rootDir}/debug.keystore, which is
+      # intentionally gitignored. Generate a temporary, non-sensitive debug keystore on the
+      # runner for debug APK assembly and delete it in the cleanup step.
+      - name: Generate ephemeral debug keystore for CI debug APK
+        run: |
+          set -euo pipefail
+          if [ ! -f debug.keystore ]; then
+            keytool -genkeypair -noprompt \
+              -keystore debug.keystore \
+              -storetype PKCS12 \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
 
-      - name: Set up JDK 21
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '21'
-
-      - name: Set up Gradle
+      - name: Set up Gradle with dependency caching
         uses: gradle/actions/setup-gradle@v4
 
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
-      - name: Assemble Debug APK & compile AndroidTest sources
+      - name: Assemble Debug APK and compile AndroidTest sources
         run: ./gradlew :app:assembleDebug :app:compileDebugAndroidTestKotlin --no-daemon
 
-      - name: Run JVM & Robolectric Unit Tests
+      - name: Verify universal Debug APK and packaged native libraries
+        env:
+          SHORT_SHA: ${{ steps.meta.outputs.short_sha }}
+        run: |
+          set -euo pipefail
+          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -s "$APK_PATH" ]; then
+            echo "ERROR: Expected Debug APK not found or empty at ${APK_PATH}"
+            exit 1
+          fi
+          python3 - "$APK_PATH" <<'PY'
+          import sys, zipfile
+          apk_path = sys.argv[1]
+          expected = [
+              f"lib/{abi}/{lib}"
+              for abi in ("arm64-v8a", "armeabi-v7a", "x86_64")
+              for lib in ("libshrinklab_codecs.so", "liboxipng_jni.so")
+          ]
+          with zipfile.ZipFile(apk_path) as z:
+              infos = {i.filename: i for i in z.infolist()}
+              for entry in expected:
+                  if entry not in infos:
+                      sys.exit(f"ERROR: Missing native library inside APK: {entry}")
+                  if infos[entry].file_size <= 0:
+                      sys.exit(f"ERROR: Empty native library inside APK: {entry}")
+                  if infos[entry].compress_type != zipfile.ZIP_STORED:
+                      sys.exit(f"ERROR: Native library {entry} is compressed; uncompressed storage is required for 16 KB ELF alignment")
+          print(f"Verified universal APK ({apk_path}) contains all 6 uncompressed native libraries.")
+          PY
+          mkdir -p "${RUNNER_TEMP}/apk-artifact"
+          cp "$APK_PATH" "${RUNNER_TEMP}/apk-artifact/ShrinkLab-debug-${SHORT_SHA}.apk"
+          ls -lh "${RUNNER_TEMP}/apk-artifact/"
+
+      - name: Run JVM and Robolectric unit tests
         run: ./gradlew :app:testDebugUnitTest --no-daemon
 
       - name: Run Android Lint
         run: ./gradlew :app:lintDebug --no-daemon
 
-      - name: Upload Lint Report on Failure
+      - name: Upload Debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ShrinkLab-debug-apk-run${{ github.run_number }}-${{ steps.meta.outputs.short_sha }}
+          path: ${{ runner.temp }}/apk-artifact/ShrinkLab-debug-${{ steps.meta.outputs.short_sha }}.apk
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Upload Android Lint report on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: android-lint-report
+          name: ShrinkLab-lint-report-run${{ github.run_number }}-${{ steps.meta.outputs.short_sha }}
           path: app/build/reports/lint-results-debug.html
           retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Clean up ephemeral debug keystore
+        if: always()
+        run: rm -f debug.keystore
