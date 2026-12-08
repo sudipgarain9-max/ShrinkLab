@@ -69,7 +69,7 @@ Prebuilt native shared libraries are included in `app/src/main/jniLibs/`, so you
 - **Tagged Release APK (`.github/workflows/release.yml`)**: Runs when pushing a version tag (`v*.*.*`) or manually via **Actions → Release APK → Run workflow**. Because `app/build.gradle.kts` requires a release keystore with key alias `upload`, configure these repository secrets under **Settings → Secrets and variables → Actions** before creating a release:
   - `RELEASE_KEYSTORE_BASE64`: Base64-encoded JKS/PKCS12 keystore containing key alias `upload` (e.g. `base64 -w 0 my-upload-key.jks`)
   - `RELEASE_STORE_PASSWORD`: Keystore password
-  - `RELEASE_KEY_PASSWORD`: Key password for alias `upload`
+  - `RELEASE_KEY_PASSWORD`: Private key password for alias `upload` (not the alias name itself; for PKCS12 keystores this must match `RELEASE_STORE_PASSWORD`, or you may omit this secret to reuse `RELEASE_STORE_PASSWORD`)
 
 ### Rebuilding Native Codecs
 

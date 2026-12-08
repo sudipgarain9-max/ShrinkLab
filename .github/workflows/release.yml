@@ -60,9 +60,16 @@ jobs:
           echo "apk_filename=${APK_FILENAME}" >> "$GITHUB_OUTPUT"
           echo "artifact_name=ShrinkLab-release-apk-${VERSION}" >> "$GITHUB_OUTPUT"
 
+      - name: Set up JDK 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+
       # app/build.gradle.kts requires signingConfig = release (keyAlias = "upload").
-      # Never generate fake release credentials; fail clearly if secrets are not configured.
-      - name: Verify required release signing secrets are configured
+      # Never generate fake release credentials; fail fast before native builds if secrets
+      # are missing or cannot decrypt the private key for alias "upload".
+      - name: Decode and verify release signing keystore
         env:
           RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
           RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
@@ -72,22 +79,82 @@ jobs:
           MISSING=""
           [ -z "${RELEASE_KEYSTORE_BASE64}" ] && MISSING="${MISSING} RELEASE_KEYSTORE_BASE64"
           [ -z "${RELEASE_STORE_PASSWORD}" ] && MISSING="${MISSING} RELEASE_STORE_PASSWORD"
-          [ -z "${RELEASE_KEY_PASSWORD}" ] && MISSING="${MISSING} RELEASE_KEY_PASSWORD"
           if [ -n "$MISSING" ]; then
             echo "ERROR: Missing required GitHub Actions repository secrets:${MISSING}"
             echo "Configure these secrets under Settings -> Secrets and variables -> Actions:"
             echo "  - RELEASE_KEYSTORE_BASE64 : Base64-encoded JKS/PKCS12 keystore containing key alias 'upload'"
             echo "  - RELEASE_STORE_PASSWORD  : Keystore password"
-            echo "  - RELEASE_KEY_PASSWORD    : Private key password for alias 'upload'"
+            echo "  - RELEASE_KEY_PASSWORD    : Private key password for alias 'upload' (optional for PKCS12; defaults to RELEASE_STORE_PASSWORD)"
             exit 1
           fi
-          echo "All required release signing secrets are configured."
 
-      - name: Set up JDK 21
-        uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: "21"
+          # Decode keystore outside the repository workspace so it can never be staged or uploaded.
+          umask 077
+          KEYSTORE_FILE="${RUNNER_TEMP}/release-keystore.jks"
+          printf '%s' "$RELEASE_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > "$KEYSTORE_FILE"
+          if [ ! -s "$KEYSTORE_FILE" ]; then
+            echo "ERROR: Decoded release keystore is empty. Verify RELEASE_KEYSTORE_BASE64."
+            exit 1
+          fi
+
+          CHECKER="${RUNNER_TEMP}/VerifyKeystore.java"
+          cat > "$CHECKER" <<'JAVA'
+          import java.io.File;
+          import java.security.Key;
+          import java.security.KeyStore;
+
+          public class VerifyKeystore {
+              public static void main(String[] args) throws Exception {
+                  File ksFile = new File(args[0]);
+                  String storePass = System.getenv("RELEASE_STORE_PASSWORD");
+                  String rawKeyPass = System.getenv("RELEASE_KEY_PASSWORD");
+                  boolean keyPassProvided = rawKeyPass != null && !rawKeyPass.isEmpty();
+                  String keyPass = keyPassProvided ? rawKeyPass : storePass;
+
+                  KeyStore ks;
+                  try {
+                      ks = KeyStore.getInstance(ksFile, storePass.toCharArray());
+                  } catch (Exception e) {
+                      System.err.println("ERROR: Failed to open release keystore with RELEASE_STORE_PASSWORD (" + e.getMessage() + ").");
+                      System.err.println("Verify RELEASE_KEYSTORE_BASE64 and RELEASE_STORE_PASSWORD (check for accidental spaces/newlines).");
+                      System.exit(1);
+                      return;
+                  }
+
+                  if (!ks.containsAlias("upload")) {
+                      System.err.println("ERROR: Keystore does not contain required key alias 'upload' (expected by app/build.gradle.kts).");
+                      System.exit(1);
+                  }
+
+                  try {
+                      Key key = ks.getKey("upload", keyPass.toCharArray());
+                      if (key == null) {
+                          System.err.println("ERROR: Entry 'upload' exists in keystore but is not a private key.");
+                          System.exit(1);
+                      }
+                  } catch (Exception e) {
+                      System.err.println("ERROR: Failed to decrypt private key for alias 'upload' (" + e.getMessage() + ").");
+                      if (keyPassProvided && !keyPass.equals(storePass)) {
+                          try {
+                              if (ks.getKey("upload", storePass.toCharArray()) != null) {
+                                  System.err.println("DIAGNOSIS: RELEASE_STORE_PASSWORD unlocks alias 'upload', but RELEASE_KEY_PASSWORD does not.");
+                                  System.err.println("For PKCS12 keystores, the key password matches the store password (do not set RELEASE_KEY_PASSWORD to the alias name 'upload').");
+                                  System.err.println("FIX: In GitHub Settings -> Secrets and variables -> Actions, update RELEASE_KEY_PASSWORD to match RELEASE_STORE_PASSWORD (or delete RELEASE_KEY_PASSWORD).");
+                                  System.exit(1);
+                              }
+                          } catch (Exception ignored) {
+                          }
+                      }
+                      System.err.println("FIX: Verify RELEASE_KEY_PASSWORD matches the private key password for alias 'upload' with no extra spaces or newlines.");
+                      System.exit(1);
+                  }
+
+                  System.out.println("Verified release keystore (" + ks.getType() + ") and private key decryption for alias 'upload'.");
+              }
+          }
+          JAVA
+          java "$CHECKER" "$KEYSTORE_FILE"
+          rm -f "$CHECKER"
 
       - name: Configure Android SDK and install required NDK/CMake components
         run: |
@@ -243,25 +310,16 @@ jobs:
       - name: Run unit tests and Android Lint before release assembly
         run: ./gradlew :app:testDebugUnitTest :app:lintDebug --no-daemon
 
-      # Decode keystore outside the repository workspace so it can never be staged or uploaded.
-      - name: Decode release keystore into runner temporary directory
-        env:
-          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
-        run: |
-          set -euo pipefail
-          umask 077
-          printf '%s' "$RELEASE_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > "${RUNNER_TEMP}/release-upload.jks"
-
       - name: Assemble signed Release APK
         env:
-          KEYSTORE_PATH: ${{ runner.temp }}/release-upload.jks
+          KEYSTORE_PATH: ${{ runner.temp }}/release-keystore.jks
           STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD || secrets.RELEASE_STORE_PASSWORD }}
         run: ./gradlew :app:assembleRelease --no-daemon
 
       - name: Clean up decoded release keystore
         if: always()
-        run: rm -f "${RUNNER_TEMP}/release-upload.jks"
+        run: rm -f "${RUNNER_TEMP}/release-keystore.jks" "${RUNNER_TEMP}/VerifyKeystore.java"
 
       - name: Verify Release APK, native libraries, and SHA-256 checksum
         env:
