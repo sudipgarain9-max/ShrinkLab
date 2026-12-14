@@ -42,15 +42,42 @@
 
 ## App Screenshots & Visual Preview
 
-> **Status:** Screenshot assets have not yet been committed to `docs/screenshots/`. Once captured from a physical Android device or emulator, place PNG captures in `docs/screenshots/` using the layout below so they render directly in this gallery.
-
-| Screen | Planned Asset Path | What It Shows |
-| :--- | :--- | :--- |
-| **Home** | `docs/screenshots/home.png` | Hero banner, **Select Images** (multi-pick) & **Single Photo Editor** cards, Recent thumbnail strip, and **Compress N Images** trigger |
-| **Single Photo Editor** | `docs/screenshots/editor.png` | Split-screen / tap-flip Before & After viewer, live & exact native size estimate card, compression presets, format selector, and EXIF controls |
-| **Batch Compression** | `docs/screenshots/batch.png` | Bounded concurrent batch queue, per-photo native engine plan, shared metadata sheet, and batch completion summary |
-| **Metadata Editor** | `docs/screenshots/metadata.png` | EXIF preservation mode (`Keep All`, `Safe Strip`, `Strip All`), GPS & camera toggles, IPTC/XMP editor, and live EXIF footprint estimate |
-| **Settings & About** | `docs/screenshots/settings.png` | Theme & Material 3 palette selector, Dynamic Color toggle, default target budget/format, batch engine flags, and license dialogs |
+<table>
+  <tr>
+    <td align="center" width="33%">
+      <strong>Home &amp; Batch Queue</strong><br />
+      <img src="docs/screenshots/home.jpg" alt="ShrinkLab Home screen with queued photos and batch summary" width="230" /><br />
+      <sub>Multi-photo picker, Recent strip &amp; batch summary</sub>
+    </td>
+    <td align="center" width="33%">
+      <strong>Single Photo Editor</strong><br />
+      <img src="docs/screenshots/editor.jpg" alt="ShrinkLab Single Photo Editor showing Split View and 95% exact native savings" width="230" /><br />
+      <sub>Split View preview, exact native check &amp; Target KB</sub>
+    </td>
+    <td align="center" width="33%">
+      <strong>Batch Compression</strong><br />
+      <img src="docs/screenshots/batch.jpg" alt="ShrinkLab Batch Compress screen with per-photo MozJPEG exact estimates" width="230" /><br />
+      <sub>Per-photo engine plan, Quality slider &amp; format bar</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="33%">
+      <strong>Batch Completion</strong><br />
+      <img src="docs/screenshots/batch_done.jpg" alt="ShrinkLab Batch Compression Done sheet auto-saving to Pictures/ShrinkLab" width="230" /><br />
+      <sub>Auto-saved to <code>Pictures/ShrinkLab</code> &amp; Share All</sub>
+    </td>
+    <td align="center" width="33%">
+      <strong>Metadata &amp; EXIF Editor</strong><br />
+      <img src="docs/screenshots/metadata.jpg" alt="ShrinkLab Metadata and EXIF Editor screen" width="230" /><br />
+      <sub>EXIF policies, GPS toggle &amp; IPTC/XMP tags</sub>
+    </td>
+    <td align="center" width="33%">
+      <strong>Settings &amp; About</strong><br />
+      <img src="docs/screenshots/settings.jpg" alt="ShrinkLab Settings screen with Material 3 palettes and native codec versions" width="230" /><br />
+      <sub>Themes, M3 palettes, defaults &amp; codec versions</sub>
+    </td>
+  </tr>
+</table>
 
 ---
 
@@ -215,6 +242,8 @@ ShrinkLab/
 │       │   └── res/                        # Drawables, bundled TTF fonts, XML backup/file_paths rules
 │       ├── test/java/com/example/          # JVM unit & Robolectric pipeline tests
 │       └── androidTest/java/com/example/   # On-device JNI instrumented codec tests
+├── docs/
+│   └── screenshots/                        # App screenshots embedded in README.md
 ├── native/oxipng_jni/                      # Rust crate building liboxipng_jni.so (OxiPNG 10.2.1)
 ├── scripts/
 │   ├── build_codecs.sh                     # Reproducible CMake/NDK build for libshrinklab_codecs.so
@@ -554,7 +583,7 @@ Contributions are welcome! Before opening a pull request:
 
 The items below represent **planned / aspirational enhancements** rather than shipped capabilities:
 
-- [ ] Capture and commit device screenshots into `docs/screenshots/` and hardware benchmarks into the README performance table.
+- [ ] Capture and record real-device hardware benchmark metrics into the README performance table.
 - [ ] Evaluate persisted compression history / saved presets across app restarts while preserving zero-cloud privacy.
 - [ ] Explore AVIF output encoding and animated WebP / GIF frame-aware compression support.
 - [ ] Add optional GitHub Actions emulator step (`connectedDebugAndroidTest`) for automated native `.so` bitstream regression checks.
