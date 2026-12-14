@@ -23,7 +23,7 @@ val ShrinkLabShapes = Shapes(
 @Composable
 fun ShrinkLabTheme(
   themeMode: ThemeMode = ThemeMode.SYSTEM,
-  paletteSeed: PaletteSeed = PaletteSeed.INDIGO,
+  paletteSeed: PaletteSeed = PaletteSeed.OCEAN,
   dynamicColor: Boolean = false,
   content: @Composable () -> Unit,
 ) {

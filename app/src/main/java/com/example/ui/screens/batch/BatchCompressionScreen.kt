@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -58,6 +59,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -122,6 +124,7 @@ fun BatchCompressionScreen(
   onDismissCompletionSheet: () -> Unit,
   onMessageShown: () -> Unit,
   modifier: Modifier = Modifier,
+  showBackButton: Boolean = true,
 ) {
   val snackbarHostState = remember { SnackbarHostState() }
   val context = LocalContext.current
@@ -191,6 +194,7 @@ fun BatchCompressionScreen(
   Scaffold(
     modifier = modifier.fillMaxSize(),
     containerColor = MaterialTheme.colorScheme.surface,
+    contentWindowInsets = if (showBackButton) ScaffoldDefaults.contentWindowInsets else WindowInsets(0, 0, 0, 0),
     snackbarHost = { SnackbarHost(snackbarHostState) },
     topBar = {
       TopAppBar(
@@ -201,16 +205,18 @@ fun BatchCompressionScreen(
           )
         },
         navigationIcon = {
-          IconButton(
-            onClick = onNavigateBack,
-            modifier = Modifier
-              .minimumInteractiveComponentSize()
-              .testTag("batch_back_button"),
-          ) {
-            Icon(
-              imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-              contentDescription = "Back to Home",
-            )
+          if (showBackButton) {
+            IconButton(
+              onClick = onNavigateBack,
+              modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .testTag("batch_back_button"),
+            ) {
+              Icon(
+                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                contentDescription = "Back to Home",
+              )
+            }
           }
         },
         actions = {

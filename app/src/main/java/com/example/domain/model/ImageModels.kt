@@ -388,7 +388,7 @@ data class RecentSessionRecord(
 
 data class AppSettings(
   val themeMode: ThemeMode = ThemeMode.SYSTEM,
-  val paletteSeed: PaletteSeed = PaletteSeed.INDIGO,
+  val paletteSeed: PaletteSeed = PaletteSeed.OCEAN,
   val useDynamicColor: Boolean = false,
   val defaultCompressionMode: CompressionMode = CompressionMode.SMART,
   val defaultTargetKB: Int = 200,

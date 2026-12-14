@@ -45,7 +45,7 @@ class PreferencesRepository(private val context: Context) {
         themeMode = prefs[Keys.THEME_MODE]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() }
           ?: ThemeMode.SYSTEM,
         paletteSeed = prefs[Keys.PALETTE_SEED]?.let { runCatching { PaletteSeed.valueOf(it) }.getOrNull() }
-          ?: PaletteSeed.INDIGO,
+          ?: PaletteSeed.OCEAN,
         useDynamicColor = prefs[Keys.USE_DYNAMIC_COLOR] ?: false,
         defaultCompressionMode = prefs[Keys.DEFAULT_COMPRESSION_MODE]?.let {
           runCatching { CompressionMode.valueOf(it) }.getOrNull()
